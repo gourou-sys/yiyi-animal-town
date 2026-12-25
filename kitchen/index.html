@@ -625,7 +625,7 @@
       if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
     }
 
-    function playAna(clipId, onEnd = null, { channel = 'story', maxWaitMs = 5500 } = {}) {
+    function playAna(clipId, onEnd = null, { channel = 'story', maxWaitMs = 16000 } = {}) {
       const b64 = KITCHEN_AUDIO[clipId];
       if (channel === 'egg') {
         if (!b64) return;
@@ -641,6 +641,8 @@
       const tok = ++storyToken;
       let settled = false;
       let fallbackTimer = null;
+      const rate = slowMode ? 0.86 : 1.02;
+
       const finish = () => {
         if (settled) return;
         settled = true;
@@ -654,14 +656,28 @@
       }
 
       storyPlayer.pause();
+      storyPlayer.onloadedmetadata = null;
+      storyPlayer.onended = null;
+      storyPlayer.onerror = null;
       storyPlayer.src = 'data:audio/mpeg;base64,' + b64;
       storyPlayer.preservesPitch = true;
       storyPlayer.webkitPreservesPitch = true;
-      storyPlayer.playbackRate = slowMode ? 0.86 : 1.02;
+      storyPlayer.playbackRate = rate;
       storyPlayer.onended = finish;
       storyPlayer.onerror = finish;
-      // Safety net: even if iOS interrupts audio, callback STILL resolves!
+
+      // Dynamically size safety fallback from actual clip duration / playbackRate + 3s buffer
+      // so normal playback NEVER gets cut off early even at slow speed!
       fallbackTimer = setTimeout(finish, maxWaitMs);
+      storyPlayer.onloadedmetadata = () => {
+        if (settled || tok !== storyToken) return;
+        if (isFinite(storyPlayer.duration) && storyPlayer.duration > 0) {
+          clearTimeout(fallbackTimer);
+          const realMs = Math.ceil((storyPlayer.duration / rate) * 1000) + 3000;
+          fallbackTimer = setTimeout(finish, Math.max(4000, realMs));
+        }
+      };
+
       storyPlayer.play().catch(finish);
     }
 
@@ -814,10 +830,14 @@
       playAna('food.' + foodKey);
     }
 
-    function processStation(type, foodKeyOverride = null) {
+    function processStation(type, itemOverride = null) {
       unlockAudio();
       if (busy) return;
-      if (foodKeyOverride) activeItem = { food: foodKeyOverride, state: 'whole' };
+      if (itemOverride) {
+        activeItem = typeof itemOverride === 'string'
+          ? { food: itemOverride, state: 'whole' }
+          : { ...itemOverride };
+      }
       if (!activeItem) {
         const r = prepStage.getBoundingClientRect();
         spawnParticles(r.left + r.width / 2, r.top + 20, ['👇', '🍌', '🍎'], 4);
@@ -901,13 +921,13 @@
         updatePrepUI();
         addStar(1);
 
-        // Guaranteed safety timeout so busy can NEVER stay stuck!
+        // Guaranteed safety timeout (18s ceiling so slow 10s banana-phone skit NEVER gets cut off!)
         const safetyUnlock = setTimeout(() => {
           if (myT === transitionToken && busy) {
             custIdx++;
             loadCustomer(true);
           }
-        }, 7500);
+        }, 18000);
 
         const advanceNext = () => {
           clearTimeout(safetyUnlock);
@@ -918,7 +938,7 @@
             spawnParticles(window.innerWidth / 2, window.innerHeight * 0.4, ['🎉', '⭐', '👑', '💖', '🌈'], 16);
             playAna('done.all', () => {
               if (myT === transitionToken) setTimeout(() => { if (myT === transitionToken) { custIdx++; loadCustomer(true); } }, 450);
-            }, { maxWaitMs: 3600 });
+            });
           } else {
             custIdx++;
             loadCustomer(true);
@@ -941,7 +961,7 @@
               sfxChomp();
               spawnParticles(cx, cy, ['💖', '⭐', '✨'], 12);
               setTimeout(advanceNext, 700);
-            }, { maxWaitMs: 5200 });
+            });
             return;
           }
 
@@ -951,19 +971,19 @@
             propOverlay.className = 'prop-overlay show-mood';
             sfxSlurp();
             spawnParticles(cx, cy, ['🥤', '💖', '⭐', '✨'], 12);
-            playAna('skit.juice', () => setTimeout(advanceNext, 350), { maxWaitMs: 4000 });
+            playAna('skit.juice', () => setTimeout(advanceNext, 350));
           } else if (fed.state === 'sliced') {
             propOverlay.textContent = '😋✨';
             propOverlay.className = 'prop-overlay show-mood';
             sfxChomp();
             spawnParticles(cx, cy, [FOODS[fed.food].emoji, '💖', '⭐', '✨'], 12);
-            playAna('skit.slices', () => setTimeout(advanceNext, 350), { maxWaitMs: 4000 });
+            playAna('skit.slices', () => setTimeout(advanceNext, 350));
           } else {
             propOverlay.textContent = '😋💖';
             propOverlay.className = 'prop-overlay show-mood';
             sfxChomp();
             spawnParticles(cx, cy, [FOODS[fed.food].emoji, '💖', '⭐', '✨'], 12);
-            playAna('ok.thanks', () => setTimeout(advanceNext, 350), { maxWaitMs: 3600 });
+            playAna('ok.thanks', () => setTimeout(advanceNext, 350));
           }
         });
       } else {
@@ -1045,9 +1065,9 @@
           if (onTapFn) onTapFn();
         } else if (dragItem) {
           if (hitEl(animalWrap, e.clientX, e.clientY)) feedAnimal(dragItem);
-          else if (hitEl(stWash, e.clientX, e.clientY)) processStation('wash', dragItem.food);
-          else if (hitEl(stSlice, e.clientX, e.clientY)) processStation('slice', dragItem.food);
-          else if (hitEl(stBlend, e.clientX, e.clientY)) processStation('blend', dragItem.food);
+          else if (hitEl(stWash, e.clientX, e.clientY)) processStation('wash', dragItem);
+          else if (hitEl(stSlice, e.clientX, e.clientY)) processStation('slice', dragItem);
+          else if (hitEl(stBlend, e.clientX, e.clientY)) processStation('blend', dragItem);
         }
         dragItem = null;
       });
@@ -1113,7 +1133,7 @@
       loadCustomer(false);
       playAna('egg.bell', () => {
         if (!busy) playAna(currentCustomer().orderClip);
-      }, { maxWaitMs: 2500 });
+      });
     };
 
     document.getElementById('speedBtn').onclick = () => {
@@ -1130,7 +1150,7 @@
       loadCustomer(false);
       playAna('welcome', () => {
         if (!busy) setTimeout(() => { if (!busy) playAna(currentCustomer().orderClip); }, 250);
-      }, { maxWaitMs: 3600 });
+      });
     };
   </script>
 </body>
